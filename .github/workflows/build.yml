@@ -1,0 +1,67 @@
+name: Build release APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle 8.4
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.4
+
+      # Uses your own key when the four secrets below exist (updates install over the old app).
+      # Otherwise a one-off key is generated: the APK works, but every build has a different
+      # signature, so uninstall the old version before installing a new one.
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            ALIAS="$KEY_ALIAS"
+            KPASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            echo "::warning::No signing secrets found. Generating a one-off key; uninstall the old app before installing this APK."
+            STORE_PASS="$(openssl rand -hex 12)"
+            ALIAS="extender"
+            KPASS="$STORE_PASS"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" \
+              -storepass "$STORE_PASS" -keypass "$KPASS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Wi-Fi Extender"
+          fi
+          echo "::add-mask::$STORE_PASS"
+          echo "::add-mask::$KPASS"
+          {
+            echo "RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "RELEASE_STORE_PASSWORD=$STORE_PASS"
+            echo "RELEASE_KEY_ALIAS=$ALIAS"
+            echo "RELEASE_KEY_PASSWORD=$KPASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WifiExtender-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
