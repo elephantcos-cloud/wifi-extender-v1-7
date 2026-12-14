@@ -95,6 +95,30 @@ object NetUtil {
         return null
     }
 
+    /** True when the extender can open a connection to the internet for us. */
+    fun checkInternet(network: Network, host: String, port: Int): Boolean {
+        var sock: Socket? = null
+        return try {
+            val created = network.socketFactory.createSocket()
+            sock = created
+            created.connect(InetSocketAddress(host, port), 5000)
+            created.soTimeout = 8000
+            created.getOutputStream().write(
+                "CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+            )
+            val buf = ByteArray(128)
+            val n = created.getInputStream().read(buf)
+            n > 0 && String(buf, 0, n, Charsets.ISO_8859_1).contains(" 200 ")
+        } catch (e: IOException) {
+            false
+        } finally {
+            try {
+                sock?.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
     /** Asks the extender's proxy for its status page; true when it answers like our proxy. */
     fun checkExtender(network: Network?, host: String, port: Int): Boolean {
         val sock: Socket = try {
@@ -130,6 +154,7 @@ class ClientVpnService : VpnService() {
 
     private var worker: Thread? = null
     private var statsThread: Thread? = null
+    private var probeThread: Thread? = null
     private var engine: TunEngine? = null
     private var tun: TunIo? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
@@ -294,6 +319,7 @@ class ClientVpnService : VpnService() {
         ClientState.modify { it.copy(phase = ClientPhase.CONNECTED, message = "") }
         updateNotification("Connected")
         startStats(eng)
+        startProbe(network, config)
 
         eng.run()
         if (running) fail("Connection closed")
@@ -337,6 +363,35 @@ class ClientVpnService : VpnService() {
             }
         }, "vpn-stats")
         statsThread = thread
+        thread.start()
+    }
+
+    /** Every few seconds: does the extender answer, and can it reach the internet? */
+    private fun startProbe(network: Network, config: ExtenderConfig) {
+        val thread = Thread({
+            while (running) {
+                var start = SystemClock.elapsedRealtime()
+                val link = if (NetUtil.checkExtender(network, config.host, config.port)) {
+                    maxOf(1L, SystemClock.elapsedRealtime() - start)
+                } else {
+                    -1L
+                }
+                start = SystemClock.elapsedRealtime()
+                val internet = if (link > 0L && NetUtil.checkInternet(network, config.host, config.port)) {
+                    maxOf(1L, SystemClock.elapsedRealtime() - start)
+                } else {
+                    -1L
+                }
+                if (!running) break
+                ClientState.modify { it.copy(linkMs = link, internetMs = internet) }
+                try {
+                    Thread.sleep(5000)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+        }, "vpn-probe")
+        probeThread = thread
         thread.start()
     }
 
@@ -406,6 +461,8 @@ class ClientVpnService : VpnService() {
         engine = null
         statsThread?.interrupt()
         statsThread = null
+        probeThread?.interrupt()
+        probeThread = null
         tun?.close()
         tun = null
         releaseLocks()

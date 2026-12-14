@@ -370,6 +370,11 @@ private fun ClientTab(
             text = "Open connections: ${client.sessions}  |  DNS answered: udp ${client.dnsUdp}, tcp ${client.dnsTcp}, failed ${client.dnsFail}",
             style = MaterialTheme.typography.bodySmall
         )
+        Text(
+            text = "Extender link: ${checkText(client.linkMs)}  |  Internet: ${checkText(client.internetMs)}",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold
+        )
         OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {
             Text("Disconnect")
         }
@@ -402,6 +407,12 @@ private fun ClientTab(
             Text("Connect with password")
         }
     }
+}
+
+private fun checkText(ms: Long): String = when {
+    ms == 0L -> "checking…"
+    ms < 0L -> "FAILED"
+    else -> "$ms ms"
 }
 
 // ------------------------------------------------------------------- shared

@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.update
 enum class ClientPhase { STOPPED, CONNECTING, CONNECTED, ERROR }
 
 data class ClientUiState(
+    // round-trip checks in ms: 0 = not checked yet, -1 = failed
+    val linkMs: Long = 0L,
+    val internetMs: Long = 0L,
     val phase: ClientPhase = ClientPhase.STOPPED,
     val ssid: String = "",
     val host: String = "",
