@@ -1,5 +1,6 @@
 package com.extender.wifi
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,6 +19,7 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -139,40 +141,74 @@ class ClientVpnService : VpnService() {
     private var running = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = Prefs(this)
         val action = intent?.action
-        val configText = intent?.getStringExtra(EXTRA_CONFIG)
         if (action == ACTION_STOP) {
+            prefs.wantConnected = false
             shutdown()
             ClientState.reset()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        if (action == ACTION_START) {
-            createChannel()
-            try {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIF_ID,
-                    buildNotification("Connecting…"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } catch (e: Exception) {
-                // continue without a notification
-            }
-            val config = if (configText != null) ExtenderConfig.parse(configText) else null
-            if (config == null) {
-                ClientState.modify { it.copy(phase = ClientPhase.ERROR, message = "Invalid QR code") }
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            startVpn(config)
+
+        createChannel()
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(if (running) "Connected" else "Connecting…"),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } catch (e: Exception) {
+            // continue without a notification
         }
-        return START_NOT_STICKY
+
+        // Any other start (null intent or our alarm) means: restore after the system killed us.
+        val config = if (action == ACTION_START) {
+            intent.getStringExtra(EXTRA_CONFIG)?.let { ExtenderConfig.parse(it) }
+        } else if (prefs.wantConnected && prepare(this) == null) {
+            prefs.lastConfig()
+        } else {
+            null
+        }
+        if (config == null) {
+            if (action == ACTION_START) {
+                ClientState.modify { it.copy(phase = ClientPhase.ERROR, message = "Invalid QR code") }
+            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        prefs.wantConnected = true
+        startVpn(config)
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // swiped away from recent apps: ask the system to start us again if it kills us
+        if (Prefs(this).wantConnected) scheduleRestart()
+    }
+
+    private fun scheduleRestart() {
+        try {
+            val intent = Intent(this, ClientVpnService::class.java).setAction(ACTION_RESTART)
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            val pending = if (Build.VERSION.SDK_INT >= 26) {
+                PendingIntent.getForegroundService(this, 4, intent, flags)
+            } else {
+                PendingIntent.getService(this, 4, intent, flags)
+            }
+            val alarm = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarm.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
+        } catch (e: Exception) {
+            // best effort
+        }
     }
 
     override fun onRevoke() {
+        Prefs(this).wantConnected = false
         fail("VPN was turned off")
         super.onRevoke()
     }
@@ -357,6 +393,7 @@ class ClientVpnService : VpnService() {
 
     private fun fail(message: String) {
         if (!running) return
+        Prefs(this).wantConnected = false
         shutdown()
         ClientState.modify { it.copy(phase = ClientPhase.ERROR, message = message) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -472,6 +509,7 @@ class ClientVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.extender.wifi.VPN_START"
         const val ACTION_STOP = "com.extender.wifi.VPN_STOP"
+        private const val ACTION_RESTART = "com.extender.wifi.VPN_RESTART"
         const val EXTRA_CONFIG = "config"
         private const val CHANNEL_ID = "client"
         private const val NOTIF_ID = 2

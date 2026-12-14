@@ -33,6 +33,13 @@ class Prefs(context: Context) {
             sp.edit().putBoolean(KEY_WANT, value).apply()
         }
 
+    /** True while the user wants the client VPN connected (used to restore it after a system kill). */
+    var wantConnected: Boolean
+        get() = sp.getBoolean(KEY_WANT_CLIENT, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_WANT_CLIENT, value).apply()
+        }
+
     fun saveConfig(config: ExtenderConfig) {
         sp.edit().putString(KEY_CONFIG, config.toUriString()).apply()
     }
@@ -47,5 +54,6 @@ class Prefs(context: Context) {
         private const val KEY_PASS = "passphrase"
         private const val KEY_WANT = "want_running"
         private const val KEY_CONFIG = "last_config"
+        private const val KEY_WANT_CLIENT = "want_connected"
     }
 }

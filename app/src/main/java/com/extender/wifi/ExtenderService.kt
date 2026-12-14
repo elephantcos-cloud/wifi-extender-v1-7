@@ -61,6 +61,7 @@ class ExtenderService : Service() {
     private var groupSeen = false
     private var createAttempts = 0
     private var recoveries = 0
+    private var firstRecoveryAt = 0L
     private var missingTicks = 0
     private var startedAt = 0L
 
@@ -132,7 +133,7 @@ class ExtenderService : Service() {
                 PendingIntent.getService(this, 3, intent, flags)
             }
             val alarm = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarm.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1500L, pending)
+            alarm.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
         } catch (e: Exception) {
             // best effort
         }
@@ -377,6 +378,12 @@ class ExtenderService : Service() {
     }
 
     private fun recoverGroup(manager: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        // Count recoveries within a time window: a successful restart must not erase the history.
+        val now = System.currentTimeMillis()
+        if (now - firstRecoveryAt > RECOVERY_WINDOW_MS) {
+            firstRecoveryAt = now
+            recoveries = 0
+        }
         recoveries++
         if (recoveries > MAX_RECOVERIES) {
             fail("Wi-Fi Direct keeps stopping. Please start the Extender again.")
@@ -615,7 +622,6 @@ class ExtenderService : Service() {
 
         proxy = server
         dns = readyRelay
-        recoveries = 0
         lastUp = 0L
         lastDown = 0L
         val ip = address.hostAddress ?: ""
@@ -787,6 +793,7 @@ class ExtenderService : Service() {
         private const val STAGE_TIMEOUT_MS = 20_000L
         private const val CREDS_WAIT_MS = 8_000L
         private const val MAX_RECOVERIES = 10
+        private const val RECOVERY_WINDOW_MS = 600_000L
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(

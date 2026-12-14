@@ -367,7 +367,7 @@ class TunEngine(
             }
         } else if (adv == 0L && outstanding > 0L && pureAck && newWindow == s.clientWindow) {
             s.dupAcks++
-            if (s.dupAcks == 3 && !s.recovering) {
+            if (s.dupAcks >= 3 && !s.recovering) {
                 s.recovering = true
                 s.recoverSeq = s.sndNxt
                 s.unacked.peekFirst()?.let { transmit(s, it) }
@@ -718,18 +718,21 @@ class TunEngine(
                 throw IOException("proxy refused")
             }
             created.soTimeout = 0
-            if (s.state == CLOSED) {
-                created.close()
-                return
+            // All under the lock, so closeSession() cannot slip in between the check and the set-up.
+            synchronized(s.lock) {
+                if (s.state == CLOSED) {
+                    created.close()
+                    return
+                }
+                s.socket = created
+                s.sndUna = s.isn
+                s.sndNxt = (s.isn + 1) and Pkt.MASK
+                s.state = ESTABLISHED
+                s.lastActive = System.currentTimeMillis()
+                pool.execute { clientToServer(s) }
+                sendSynAck(s)
+                pool.execute { serverToClient(s) }
             }
-            s.socket = created
-            s.sndUna = s.isn
-            s.sndNxt = (s.isn + 1) and Pkt.MASK
-            s.state = ESTABLISHED
-            s.lastActive = System.currentTimeMillis()
-            pool.execute { clientToServer(s) }
-            sendSynAck(s)
-            pool.execute { serverToClient(s) }
         } catch (e: Exception) {
             try {
                 sock?.close()
